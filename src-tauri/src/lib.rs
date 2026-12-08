@@ -6,15 +6,15 @@ use tauri::{Emitter, Manager};
 
 #[derive(Serialize, Clone)]
 struct FileItem { path: String, name: String, category: String, bytes: u64, modified: String, hash: String }
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 struct ScanResult { root: String, files: Vec<FileItem>, folders: usize, directories: Vec<String>, inaccessible: usize, duplicate_groups: Vec<Vec<String>> }
 #[derive(Serialize, Clone)]
 struct ScanProgress { scan_id: String, root: String, index: usize, total: usize, files: usize, folders: usize, bytes: u64, current_path: String }
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 struct ScanComplete { scan_id: String, scans: Vec<ScanResult> }
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 struct ScanStopped { scan_id: String, root: String }
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 struct ScanFailure { scan_id: String, message: String }
 #[derive(Serialize)]
 struct MoveResult { batch_id: String, moved: usize, failures: Vec<String> }
