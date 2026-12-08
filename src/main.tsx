@@ -16,17 +16,17 @@ type MoveFlow = { kind: "moving"; selected: number }
   | { kind: "refreshing"; selected: number; moved: number; failures: string[] }
   | { kind: "done"; moved: number; failures: string[] }
   | { kind: "error"; message: string };
-type Activity = { title: string; detail: string; time: string; kind: "scan" | "move" };
+type Activity = { id: number; batch_id: string | null; kind: string; title: string; detail: string; status: string; source_path: string | null; destination_path: string | null; created_at: string; can_undo: boolean };
 
 const pretty = (n: number) => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : n < 1073741824 ? (n / 1048576).toFixed(1) + " MB" : (n / 1073741824).toFixed(2) + " GB";
 const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path;
 const isAlreadyCategorized = (file: Item) => folderName(file.path.split(/[\\/]/).slice(0, -1).join("/")) === file.category;
 const icon = (category: string) => ({ Documents: "▤", Images: "▧", Videos: "▷", Audio: "♫", Archives: "▦", Installers: "⬇", Code: "⌘", Fonts: "Aa", "Spreadsheets & slides": "▥", Other: "◌" }[category] || "◌");
-const timeNow = () => new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 function App() {
   const [scans, setScans] = useState<Scan[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
+  const [categoryOverrides, setCategoryOverrides] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [view, setView] = useState("Overview");
@@ -34,11 +34,13 @@ function App() {
   const [moveFlow, setMoveFlow] = useState<MoveFlow | null>(null);
   const [approveOpen, setApproveOpen] = useState(false);
   const [activity, setActivity] = useState<Activity[]>([]);
+  const [undoingId, setUndoingId] = useState<number | null>(null);
   const [expandedDirs, setExpandedDirs] = useState<string[]>([]);
   const [autoScan, setAutoScan] = useState(() => localStorage.getItem("dropzone-auto-scan") !== "false");
   const [reduceMotion, setReduceMotion] = useState(() => localStorage.getItem("dropzone-reduce-motion") === "true");
 
   useEffect(() => { localStorage.setItem("dropzone-auto-scan", String(autoScan)); }, [autoScan]);
+  useEffect(() => { void refreshActivity(); }, []);
   useEffect(() => {
     localStorage.setItem("dropzone-reduce-motion", String(reduceMotion));
     document.documentElement.classList.toggle("reduce-motion", reduceMotion);
@@ -49,24 +51,57 @@ function App() {
   const totalBytes = allFiles.reduce((n, file) => n + file.bytes, 0);
   const categories = useMemo(() => Object.entries(allFiles.reduce<Record<string, number>>((result, file) => { result[file.category] = (result[file.category] || 0) + 1; return result; }, {})), [scans]);
 
-  function addActivity(entry: Omit<Activity, "time">) {
-    setActivity(items => [{ ...entry, time: timeNow() }, ...items]);
+  async function refreshActivity() {
+    try {
+      setActivity(await invoke<Activity[]>("get_activity"));
+    } catch (error) {
+      setMessage("Could not load saved activity: " + String(error));
+    }
   }
 
-  async function runScan(paths: string[]) {
+  function addActivity(entry: { title: string; detail: string; kind: string; status?: string }) {
+    const optimistic: Activity = {
+      id: Date.now(), batch_id: null, kind: entry.kind, title: entry.title, detail: entry.detail,
+      status: entry.status || "completed", source_path: null, destination_path: null,
+      created_at: new Date().toISOString(), can_undo: false
+    };
+    setActivity(items => [optimistic, ...items]);
+    void invoke("record_activity", { kind: entry.kind, title: entry.title, detail: entry.detail, status: entry.status || "completed" })
+      .then(() => refreshActivity())
+      .catch(error => setMessage("Could not save activity history: " + String(error)));
+  }
+
+  async function undoActivity(activityId: number) {
+    const item = activity.find(entry => entry.id === activityId);
+    if (!item || !window.confirm("Restore this file to its original location? DropZone will stop if the original path already exists or the moved file has changed.")) return;
+    setUndoingId(activityId);
+    try {
+      await invoke("undo_move", { activityId });
+      await refreshActivity();
+      addActivity({ kind: "undo", title: "File move undone", detail: item.source_path || item.title });
+      if (scans.length) await runScan(scans.map(scan => scan.root), false);
+      setView("Activity");
+    } catch (error) {
+      setMessage(String(error));
+    } finally {
+      setUndoingId(null);
+    }
+  }
+
+  async function runScan(paths: string[], showDialog = true) {
     if (!paths.length) return;
     setBusy(true);
     setMessage("");
     setSelected([]);
     const scanId = crypto.randomUUID();
-    setFlow({ kind: "scanning", scanId, roots: paths, index: 1, activeRoot: paths[0], files: 0, folders: 0, bytes: 0, currentPath: paths[0] });
+    if (showDialog) setFlow({ kind: "scanning", scanId, roots: paths, index: 1, activeRoot: paths[0], files: 0, folders: 0, bytes: 0, currentPath: paths[0] });
     const unlisten: Array<() => void> = [];
     let finishScan: () => void = () => {};
     const finished = new Promise<void>(resolve => { finishScan = resolve; });
     try {
       unlisten.push(await listen<Progress>("scan-progress", event => {
         if (event.payload.scan_id !== scanId) return;
-        setFlow(current => current?.kind === "scanning"
+        if (showDialog) setFlow(current => current?.kind === "scanning"
           ? { ...current, index: event.payload.index, activeRoot: event.payload.root, files: event.payload.files, folders: event.payload.folders, bytes: event.payload.bytes, currentPath: event.payload.current_path }
           : current);
       }));
@@ -76,19 +111,20 @@ function App() {
         setScans(result);
         const inaccessible = result.reduce((count, folder) => count + folder.inaccessible, 0);
         const files = result.reduce((count, folder) => count + folder.files.length, 0);
-        setFlow({ kind: "done", roots: paths, files, inaccessible });
+        if (showDialog) setFlow({ kind: "done", roots: paths, files, inaccessible });
         addActivity({ title: "Folder scan complete", detail: files.toLocaleString() + " files across " + paths.length + " folder" + (paths.length === 1 ? "" : "s"), kind: "scan" });
         finishScan();
       }));
       unlisten.push(await listen<{ scan_id: string; message: string }>("scan-failed", event => {
         if (event.payload.scan_id !== scanId) return;
-        setFlow({ kind: "error", roots: paths, message: event.payload.message });
+        if (showDialog) setFlow({ kind: "error", roots: paths, message: event.payload.message });
+        else setMessage("Scan needs attention: " + event.payload.message);
         addActivity({ title: "Folder scan needs attention", detail: event.payload.message, kind: "scan" });
         finishScan();
       }));
       unlisten.push(await listen<{ scan_id: string; root: string }>("scan-cancelled", event => {
         if (event.payload.scan_id !== scanId) return;
-        setFlow({ kind: "cancelled", roots: paths });
+        if (showDialog) setFlow({ kind: "cancelled", roots: paths });
         addActivity({ title: "Folder scan cancelled", detail: "No files were moved or changed.", kind: "scan" });
         finishScan();
       }));
@@ -96,7 +132,8 @@ function App() {
       await finished;
     } catch (error) {
       const text = String(error);
-      setFlow({ kind: "error", roots: paths, message: text });
+      if (showDialog) setFlow({ kind: "error", roots: paths, message: text });
+      else setMessage("Could not refresh the scan: " + text);
       addActivity({ title: "Folder scan needs attention", detail: text, kind: "scan" });
       finishScan();
     } finally {
@@ -139,21 +176,19 @@ function App() {
     let failures: string[] = [];
     setMoveFlow({ kind: "moving", selected: selectedCount });
     try {
-      const totals = await Promise.all(scans.map(scan => invoke<{ moved: number; failures: string[] }>("apply_moves", {
-        root: scan.root,
-        operations: scan.files.filter(file => selected.includes(file.path)).map(file => {
+      const operations = scans.flatMap(scan => scan.files.filter(file => selected.includes(file.path)).map(file => {
+          const category = categoryOverrides[file.path] || file.category;
           const relativeParent = file.path.slice(scan.root.length).replace(/^[\\/]/, "").split(/[\\/]/).slice(0, -1).filter(Boolean).join("/");
-          const parentIsCategory = relativeParent.split("/").pop() === file.category;
-          const destinationParent = relativeParent && !parentIsCategory ? relativeParent + "/" + file.category : relativeParent || file.category;
-          return [file.path, scan.root + "/" + destinationParent + "/" + file.name, file.hash];
-        })
-      })));
-      moved = totals.reduce((count, result) => count + result.moved, 0);
-      failures = totals.flatMap(result => result.failures);
-      addActivity({ title: moved + " file" + (moved === 1 ? "" : "s") + " organized", detail: failures.length ? failures.length + " could not be moved: " + failures[0] : "Moves completed after your approval.", kind: "move" });
+          const destinationParent = relativeParent ? relativeParent + "/" + category : category;
+          return { root: scan.root, source: file.path, destination: scan.root + "/" + destinationParent + "/" + file.name, expected_hash: file.hash };
+      }));
+      const result = await invoke<{ batch_id: string; moved: number; failures: string[] }>("apply_moves", { operations });
+      moved = result.moved;
+      failures = result.failures;
+      await refreshActivity();
       setSelected([]);
       setMoveFlow({ kind: "refreshing", selected: selectedCount, moved, failures });
-      await runScan(scans.map(scan => scan.root));
+      await runScan(scans.map(scan => scan.root), false);
       setMoveFlow({ kind: "done", moved, failures });
       setView("Organize");
     } catch (error) {
@@ -174,7 +209,7 @@ function App() {
     Folders: ["DIRECTORY MAP", "Every folder, in view.", "Browse the contents of each selected directory, including extracted folders and their files."],
     Organize: ["STEP 3 · REVIEW", "Your files, your call.", "Check the suggested destinations. Only selected files move after approval."],
     Duplicates: ["CONTENT MATCHES", "A closer look at duplicates.", "These files have matching SHA-256 fingerprints. Nothing here is selected for deletion."],
-    Activity: ["THIS SESSION", "See what just happened.", "A transparent timeline of scans and moves in this app session."],
+    Activity: ["LOCAL HISTORY", "See what just happened.", "A transparent timeline of scans and file moves saved on this device."],
     Settings: ["YOUR PREFERENCES", "Make DropZone feel right.", "Choose how scans start and how motion appears across the app."]
   };
   const title = heading[view];
@@ -191,7 +226,7 @@ function App() {
           {name === "Duplicates" && duplicates.length > 0 && <span className="nav-count">{duplicates.length}</span>}
         </button>)}
       </nav>
-      <div className="sidebar-bottom"><div className="privacy"><span>●</span><div><b>Your files stay yours</b><p>Scans run on this device.</p></div></div><div className="profile"><span className="avatar">D</span><span>DropZone<small>Version 0.1.1</small></span></div></div>
+      <div className="sidebar-bottom"><div className="privacy"><span>●</span><div><b>Your files stay yours</b><p>Scans run on this device.</p></div></div><div className="profile"><span className="avatar">D</span><span>DropZone<small>Version 0.2.0</small></span></div></div>
     </aside>
 
     <main className="main">
@@ -201,9 +236,9 @@ function App() {
         {message && <div className="notice" role="status">{message}</div>}
         {view === "Overview" && <Overview scans={scans} allFiles={allFiles} categories={categories} duplicates={duplicates.length} totalBytes={totalBytes} busy={busy} onChoose={choose} onBrowse={() => setView("Folders")} onScan={() => void runScan(scans.map(scan => scan.root))} />}
         {view === "Folders" && <FoldersPage scans={scans} expanded={expandedDirs} onToggle={path => setExpandedDirs(current => current.includes(path) ? current.filter(item => item !== path) : [...current, path])} onChoose={choose} onScan={() => void runScan(scans.map(scan => scan.root))} busy={busy} />}
-        {view === "Organize" && <Organize files={allFiles.filter(file => !isAlreadyCategorized(file))} selected={selected} busy={busy} onToggle={toggle} onToggleAll={() => { const reviewable = allFiles.filter(file => !isAlreadyCategorized(file)); setSelected(selected.length === reviewable.length ? [] : reviewable.map(file => file.path)); }} onApprove={() => setApproveOpen(true)} totalBytes={allFiles.filter(file => !isAlreadyCategorized(file)).reduce((total, file) => total + file.bytes, 0)} onChoose={choose} />}
+        {view === "Organize" && <Organize files={allFiles.filter(file => !isAlreadyCategorized(file))} selected={selected} busy={busy} onToggle={toggle} onCategoryChange={(path, category) => setCategoryOverrides(current => ({ ...current, [path]: category }))} categoryOverrides={categoryOverrides} onToggleAll={() => { const reviewable = allFiles.filter(file => !isAlreadyCategorized(file)); setSelected(selected.length === reviewable.length ? [] : reviewable.map(file => file.path)); }} onApprove={() => setApproveOpen(true)} totalBytes={allFiles.filter(file => !isAlreadyCategorized(file)).reduce((total, file) => total + file.bytes, 0)} onChoose={choose} />}
         {view === "Duplicates" && <Duplicates groups={duplicates} scanned={scans.length > 0} onViewFiles={() => setView("Organize")} />}
-        {view === "Activity" && <ActivityPage items={activity} />}
+        {view === "Activity" && <ActivityPage items={activity} onUndo={undoActivity} undoingId={undoingId} />}
         {view === "Settings" && <SettingsPage autoScan={autoScan} reduceMotion={reduceMotion} onAutoScan={setAutoScan} onReduceMotion={setReduceMotion} />}
         <footer>Made for a calmer desktop <span>·</span> Your files stay on your device</footer>
       </div>
@@ -349,20 +384,21 @@ function FoldersPage({ scans, expanded, onToggle, onChoose, onScan, busy }: { sc
   </div>;
 }
 
-function Organize({ files, selected, busy, onToggle, onToggleAll, onApprove, totalBytes, onChoose }: { files: Item[]; selected: string[]; busy: boolean; onToggle: (path: string) => void; onToggleAll: () => void; onApprove: () => void; totalBytes: number; onChoose: () => void }) {
+function Organize({ files, selected, busy, onToggle, onToggleAll, onApprove, totalBytes, onChoose, onCategoryChange, categoryOverrides }: { files: Item[]; selected: string[]; busy: boolean; onToggle: (path: string) => void; onToggleAll: () => void; onApprove: () => void; totalBytes: number; onChoose: () => void; onCategoryChange: (path: string, category: string) => void; categoryOverrides: Record<string, string> }) {
   return <div className="page-view organize-view"><Stepper active={3} />
     {files.length === 0 ? <section className="panel guided-empty"><div className="empty-art"><span>▤</span><span>▧</span><span>▦</span><i>＋</i></div><div className="eyebrow">REVIEW COMES AFTER SCANNING</div><h2>First, choose the folders you want to organize.</h2><p>DropZone will show proposed destinations here. You decide what to move, one file at a time.</p><button className="primary" onClick={onChoose}>Choose folders <span>→</span></button></section> :
-      <div className="organize-layout"><section className="panel recommendations"><div className="panel-head"><div><div className="eyebrow">REVIEW SUGGESTIONS</div><h2>Every move is yours to approve.</h2><p>Choose only the files you want to place into category folders.</p></div><button className="primary small" onClick={onApprove} disabled={!selected.length || busy}>Approve {selected.length} move{selected.length === 1 ? "" : "s"} <span>→</span></button></div><div className="selection-bar"><label><input type="checkbox" checked={selected.length === files.length && files.length > 0} onChange={onToggleAll} /> Select all {files.length} files</label><span>{selected.length} selected · {pretty(files.filter(file => selected.includes(file.path)).reduce((sum, file) => sum + file.bytes, 0))}</span></div><FileTable files={files} selected={selected} onToggle={onToggle} /></section>
+        <div className="organize-layout"><section className="panel recommendations"><div className="panel-head"><div><div className="eyebrow">REVIEW SUGGESTIONS</div><h2>Every move is yours to approve.</h2><p>Choose a destination for each file, then approve only the ones you want to move.</p></div><button className="primary small" onClick={onApprove} disabled={!selected.length || busy}>Approve {selected.length} move{selected.length === 1 ? "" : "s"} <span>→</span></button></div><div className="selection-bar"><label><input type="checkbox" checked={selected.length === files.length && files.length > 0} onChange={onToggleAll} /> Select all {files.length} files</label><span>{selected.length} selected · {pretty(files.filter(file => selected.includes(file.path)).reduce((sum, file) => sum + file.bytes, 0))}</span></div><FileTable files={files} selected={selected} onToggle={onToggle} onCategoryChange={onCategoryChange} categoryOverrides={categoryOverrides} /></section>
         <aside className="panel organize-summary"><div className="summary-icon">✓</div><div className="eyebrow">YOUR REVIEW</div><h2>{selected.length ? selected.length + " file" + (selected.length === 1 ? "" : "s") + " selected" : "Choose what feels right."}</h2><p>Suggestions group files by type. Existing files are protected from accidental overwrites.</p><div className="summary-line"><span>Files scanned</span><b>{files.length}</b></div><div className="summary-line"><span>Total reviewed</span><b>{pretty(totalBytes)}</b></div><div className="summary-line"><span>Moves selected</span><b>{selected.length}</b></div><button className="primary full-button" onClick={onApprove} disabled={!selected.length || busy}>Review and approve <span>→</span></button><small>You’ll confirm before anything moves.</small></aside></div>}
   </div>;
 }
 
-function FileTable({ files, selected, onToggle }: { files: Item[]; selected: string[]; onToggle: (path: string) => void }) {
+function FileTable({ files, selected, onToggle, onCategoryChange, categoryOverrides }: { files: Item[]; selected: string[]; onToggle: (path: string) => void; onCategoryChange: (path: string, category: string) => void; categoryOverrides: Record<string, string> }) {
+  const categoryNames = ["Documents", "Images", "Videos", "Audio", "Archives", "Installers", "Code", "Fonts", "Spreadsheets & slides", "Other"];
   return <div className="table-wrap"><table><thead><tr><th>SELECT</th><th>FILE</th><th>TYPE</th><th>SIZE</th><th>PROPOSED DESTINATION</th></tr></thead><tbody>{files.slice(0, 200).map(file => {
     const parent = file.path.split(/[\\/]/).slice(0, -1).join("/");
-    const parentName = folderName(parent);
-    const destination = parentName === file.category ? parent : parent + "/" + file.category;
-    return <tr key={file.path}><td><input type="checkbox" checked={selected.includes(file.path)} onChange={() => onToggle(file.path)} aria-label={"Select " + file.name} /></td><td><div className="file-name"><span className="cat-icon">{icon(file.category)}</span><span><b>{file.name}</b><small>{file.path}</small></span></div></td><td><span className="type-pill">{file.category}</span></td><td>{pretty(file.bytes)}</td><td><span className="destination">{destination}/</span></td></tr>;
+    const category = categoryOverrides[file.path] || file.category;
+    const destination = parent + "/" + category;
+    return <tr key={file.path}><td><input type="checkbox" checked={selected.includes(file.path)} onChange={() => onToggle(file.path)} aria-label={"Select " + file.name} /></td><td><div className="file-name"><span className="cat-icon">{icon(category)}</span><span><b>{file.name}</b><small>{file.path}</small></span></div></td><td><select className="category-select" aria-label={"Category for " + file.name} value={category} onChange={event => onCategoryChange(file.path, event.target.value)}>{categoryNames.map(name => <option key={name}>{name}</option>)}</select></td><td>{pretty(file.bytes)}</td><td><span className="destination">{destination}/</span></td></tr>;
   })}</tbody></table>{files.length > 200 && <div className="table-footer">Showing the first 200 of {files.length} files.</div>}</div>;
 }
 
@@ -375,9 +411,9 @@ function Duplicates({ groups, scanned, onViewFiles }: { groups: Item[][]; scanne
   </div>;
 }
 
-function ActivityPage({ items }: { items: Activity[] }) {
-  return <div className="page-view activity-view"><div className="activity-intro"><div className="activity-icon">◷</div><div><b>Only this session</b><p>Activity isn’t saved after you close DropZone. Your files stay on this device.</p></div></div>
-    {items.length ? <section className="panel activity-list">{items.map((item, index) => <article className="activity-item" key={item.time + "-" + index}><span className={"activity-dot " + item.kind} /><div className="activity-copy"><b>{item.title}</b><p>{item.detail}</p></div><time>{item.time}</time></article>)}</section> : <section className="panel activity-empty"><div className="timeline-art"><i /><i /><i /></div><h2>Your session starts here.</h2><p>When you scan folders or approve moves, the steps will appear in this timeline.</p><div className="mini-flow"><span>Folder selected</span><i>→</i><span>Results reviewed</span><i>→</i><span>You approve</span></div></section>}
+function ActivityPage({ items, onUndo, undoingId }: { items: Activity[]; onUndo: (id: number) => void; undoingId: number | null }) {
+  return <div className="page-view activity-view"><div className="activity-intro"><div className="activity-icon">◷</div><div><b>Saved on this device</b><p>File moves, scan results, failures, and cancellations stay in your local activity history.</p></div></div>
+    {items.length ? <section className="panel activity-list">{items.map(item => <article className={"activity-item status-" + item.status} key={item.id}><span className={"activity-dot " + item.kind} /><div className="activity-copy"><div className="activity-title-row"><b>{item.title}</b><span className={"activity-status " + item.status}>{item.status}</span></div><p>{item.detail}</p>{item.source_path && <small className="activity-path">{item.source_path}</small>}{item.destination_path && <small className="activity-path">→ {item.destination_path}</small>}</div><div className="activity-trailing"><time>{new Date(item.created_at).toLocaleString()}</time>{item.can_undo && <button className="text-button undo-button" onClick={() => onUndo(item.id)} disabled={undoingId !== null}>{undoingId === item.id ? "Restoring…" : "Undo move"}</button>}</div></article>)}</section> : <section className="panel activity-empty"><div className="timeline-art"><i /><i /><i /></div><h2>Your history starts here.</h2><p>Scans, approved file moves, and their outcomes will be saved here on this device.</p><div className="mini-flow"><span>Folder selected</span><i>→</i><span>Results reviewed</span><i>→</i><span>You approve</span></div></section>}
   </div>;
 }
 

@@ -131,6 +131,15 @@ button,input{font:inherit}
 .activity-copy b{font-size:13px}
 .activity-copy p{margin:4px 0 0;color:#7c8679;font-size:11px;overflow-wrap:anywhere}
 .activity-item time{white-space:nowrap;color:#929b90;font-size:10px}
+.activity-title-row{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.activity-title-row>b{font-size:13px}
+.activity-status{padding:3px 7px;border-radius:20px;background:#edf2ec;color:#6d786b;font-size:9px;text-transform:capitalize}
+.activity-status.completed{background:#e8f3ec;color:#438260}.activity-status.failed{background:#faece8;color:#a45243}.activity-status.partial{background:#fbf2df;color:#947638}.activity-status.undone{background:#f0eef8;color:#74689d}
+.activity-trailing{display:flex;flex-direction:column;align-items:flex-end;gap:9px;flex:none}
+.activity-path{display:block;margin-top:5px;color:#929a90;font:10px/1.5 var(--font-sans);overflow-wrap:anywhere}
+.undo-button{padding:3px 0}
+.category-select{max-width:145px;padding:6px 8px;border:1px solid #e1e7df;border-radius:7px;background:#fff;color:#526050;font:500 10px var(--font-sans)}
+.category-select:focus{outline:2px solid #8fb8a0;outline-offset:1px}
 .activity-empty{min-height:300px;margin-top:15px}
 .timeline-art{display:flex;align-items:center;gap:24px;margin-bottom:14px}
 .timeline-art i{position:relative;height:16px;width:16px;border:4px solid #d7e8d9;border-radius:50%;background:#fff}

@@ -7,11 +7,14 @@ DropZone is an open-source desktop organizer for folders you choose. It scans fi
 - Scanning reads files only. Symbolic links are skipped.
 - A move is available only after you select rows and approve the batch in the app.
 - The backend revalidates the selected root and source immediately before moving.
+- Suggested categories can be changed per file before approval.
 - Files inside nested folders are organized within their existing parent folder, so extracted directory structures stay together.
 - Existing destinations are never overwritten. When a hard link is unavailable, DropZone copies and verifies the file before removing the original. Failed operations are reported individually.
+- Scan progress and cancellation are available while a scan runs.
+- Activity is stored locally in SQLite. A completed move can be undone only when the moved file still matches its recorded hash and the original path is free.
 - Duplicate detection is informational; DropZone never deletes duplicates.
 
-This is an early release foundation. Persistent activity history, undo, cancellation, and advanced rename or destination editing are not implemented yet. Do not rely on DropZone as a backup.
+DropZone does not replace a backup. Review each destination and keep your usual backups before large organizing runs.
 
 ## Run locally
 
@@ -42,7 +45,7 @@ No verification token is included until Google supplies one.
 ## Project layout
 
 - `src/`: React and TypeScript desktop interface
-- `src-tauri/src/`: Rust scanning, categorization, hashing, and approved file moves
+- `src-tauri/src/`: Rust scanning, categorization, hashing, approved file moves, and SQLite activity history
 - `src-tauri/`: Tauri application configuration
 - `.github/workflows/`: build checks and tagged platform releases
 
