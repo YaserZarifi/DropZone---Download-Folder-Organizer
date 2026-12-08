@@ -19,7 +19,7 @@ struct ScanFailure { scan_id: String, message: String }
 #[derive(Serialize)]
 struct MoveResult { batch_id: String, moved: usize, failures: Vec<String> }
 #[derive(Serialize, Deserialize)]
-struct ApprovedOperation { root: String, source: String, destination: String, expected_hash: String }
+struct ApprovedOperation { root: String, source: String, destination: String, expected_hash: String, #[serde(default)] is_directory: bool }
 #[derive(Serialize)]
 struct ActivityRecord {
     id: i64,
@@ -112,7 +112,8 @@ fn categorize(path: &Path) -> &'static str {
         "mp4"|"mkv"|"mov"|"avi"|"webm" => "Videos",
         "mp3"|"wav"|"flac"|"aac"|"ogg"|"m4a" => "Audio",
         "zip"|"rar"|"7z"|"tar"|"gz" => "Archives",
-        "exe"|"msi"|"dmg"|"pkg"|"deb"|"rpm"|"appimage" => "Installers",
+        "msi"|"dmg"|"pkg"|"deb"|"rpm"|"appimage" => "Installers",
+        "exe"|"dll"|"pak"|"bin"|"dat"|"so"|"dylib"|"xex"|"obb"|"wad" => "Programs & games",
         "rs"|"js"|"ts"|"tsx"|"jsx"|"py"|"java"|"c"|"cpp"|"go"|"html"|"css"|"json"|"yml"|"yaml" => "Code",
         "ttf"|"otf"|"woff"|"woff2" => "Fonts",
         "xls"|"xlsx"|"csv"|"ppt"|"pptx"|"ods" => "Spreadsheets & slides",
@@ -246,7 +247,7 @@ fn activity_list_sync(database_path: PathBuf) -> Result<Vec<ActivityRecord>, Str
     let connection = open_activity_database(&database_path)?;
     let mut statement = connection.prepare(
         "SELECT id, batch_id, kind, title, detail, status, source_path, destination_path, created_at,
-                (kind = 'move' AND status = 'completed') AS can_undo
+                (kind IN ('move', 'folder_move') AND status = 'completed') AS can_undo
          FROM activity ORDER BY id DESC LIMIT 1000"
     ).map_err(|error| error.to_string())?;
     let rows = statement.query_map([], |row| Ok(ActivityRecord {
@@ -280,30 +281,38 @@ fn perform_move(operation: &ApprovedOperation) -> Result<(), String> {
     let root_path = fs::canonicalize(&operation.root).map_err(|error| format!("Selected folder is no longer available: {error}"))?;
     let source = PathBuf::from(&operation.source);
     let destination = PathBuf::from(&operation.destination);
-    let valid_source = fs::canonicalize(&source).map(|path| path.starts_with(&root_path)).unwrap_or(false);
+    let metadata = fs::symlink_metadata(&source).map_err(|error| format!("Source is no longer available: {error}"))?;
+    if metadata.file_type().is_symlink() || (operation.is_directory && !metadata.is_dir()) || (!operation.is_directory && !metadata.is_file()) {
+        return Err(format!("Source is no longer the expected item: {}", operation.source));
+    }
+    let valid_source = source.parent().and_then(|parent| fs::canonicalize(parent).ok()).as_ref() == Some(&root_path);
     let relative = destination.strip_prefix(Path::new(&operation.root)).ok();
-    let allowed = ["Documents", "Images", "Videos", "Audio", "Archives", "Installers", "Code", "Fonts", "Spreadsheets & slides", "Other"];
+    let allowed = ["Documents", "Images", "Videos", "Audio", "Archives", "Installers", "Programs & games", "Code", "Fonts", "Spreadsheets & slides", "Other"];
     let valid_shape = relative.map(|path| {
         let parts: Vec<_> = path.components().collect();
-        parts.len() >= 2
+        parts.len() == 2
             && parts.iter().all(|part| matches!(part, std::path::Component::Normal(_)))
             && parts.last().map(|name| name.as_os_str()) == source.file_name()
-            && parts[parts.len() - 2].as_os_str().to_str().map(|category| allowed.contains(&category)).unwrap_or(false)
+            && parts[0].as_os_str().to_str().map(|category| allowed.contains(&category)).unwrap_or(false)
     }).unwrap_or(false);
     if !valid_source || !valid_shape { return Err(format!("Path is outside the selected folder: {}", operation.source)); }
-    if fs::symlink_metadata(&source).map(|metadata| !metadata.is_file() || metadata.file_type().is_symlink()).unwrap_or(true) {
-        return Err(format!("Source changed or is not a regular file: {}", operation.source));
+    if operation.is_directory && allowed.contains(&source.file_name().and_then(|name| name.to_str()).unwrap_or("")) {
+        return Err("Existing category folders cannot be moved as items".to_string());
     }
     if source == destination { return Err(format!("File is already in its category folder: {}", operation.source)); }
-    if destination.exists() { return Err(format!("Destination already exists: {}", destination.display())); }
+    if fs::symlink_metadata(&destination).is_ok() { return Err(format!("Destination already exists: {}", destination.display())); }
 
     let parent = destination.parent().ok_or_else(|| "Destination has no parent folder".to_string())?;
     fs::create_dir_all(parent).map_err(|error| format!("Could not create destination folder: {error}"))?;
     let canonical_parent = fs::canonicalize(parent).map_err(|error| format!("Could not validate destination folder: {error}"))?;
     let relative_parent = canonical_parent.strip_prefix(&root_path).map_err(|_| "Destination is outside the selected folder".to_string())?;
-    let category = relative_parent.components().last().and_then(|part| part.as_os_str().to_str());
-    if !category.map(|name| allowed.contains(&name)).unwrap_or(false) {
+    let category = relative_parent.components().next().and_then(|part| part.as_os_str().to_str());
+    if relative_parent.components().count() != 1 || !category.map(|name| allowed.contains(&name)).unwrap_or(false) {
         return Err("Destination must be inside a category folder within the selected folder".to_string());
+    }
+
+    if operation.is_directory {
+        return fs::rename(&source, &destination).map_err(|error| format!("Could not move folder {}: {error}", operation.source));
     }
 
     let mut file = File::open(&source).map_err(|error| format!("Could not recheck {}: {error}", operation.source))?;
@@ -339,11 +348,16 @@ fn apply_moves_sync(operations: Vec<ApprovedOperation>, database_path: PathBuf) 
     ).map_err(|error| format!("Could not record the approved batch: {error}"))?;
     let mut result = MoveResult { batch_id: batch_id.clone(), moved: 0, failures: Vec::new() };
     for operation in operations {
-        let title = format!("Move {}", Path::new(&operation.source).file_name().and_then(|name| name.to_str()).unwrap_or("file"));
+        let title = if operation.is_directory {
+            format!("Move folder {}", Path::new(&operation.source).file_name().and_then(|name| name.to_str()).unwrap_or("folder"))
+        } else {
+            format!("Move {}", Path::new(&operation.source).file_name().and_then(|name| name.to_str()).unwrap_or("file"))
+        };
+        let activity_kind = if operation.is_directory { "folder_move" } else { "move" };
         connection.execute(
             "INSERT INTO activity (batch_id, kind, title, detail, status, source_path, destination_path, expected_hash)
-             VALUES (?1, 'move', ?2, 'Approved and waiting to run', 'pending', ?3, ?4, ?5)",
-            params![batch_id, title, operation.source, operation.destination, operation.expected_hash],
+             VALUES (?1, ?2, ?3, 'Approved and waiting to run', 'pending', ?4, ?5, ?6)",
+            params![batch_id, activity_kind, title, operation.source, operation.destination, operation.expected_hash],
         ).map_err(|error| format!("Could not record a file operation before moving it: {error}"))?;
         let activity_id = connection.last_insert_rowid();
         match perform_move(&operation) {
@@ -387,16 +401,28 @@ fn hash_path(path: &Path) -> Result<String, String> {
 
 fn undo_move_sync(activity_id: i64, database_path: PathBuf) -> Result<(), String> {
     let connection = open_activity_database(&database_path)?;
-    let (source, destination, expected_hash, status): (String, String, String, String) = connection.query_row(
-        "SELECT source_path, destination_path, expected_hash, status FROM activity WHERE id=?1 AND kind='move'",
+    let (kind, source, destination, expected_hash, status): (String, String, String, String, String) = connection.query_row(
+        "SELECT kind, source_path, destination_path, expected_hash, status FROM activity WHERE id=?1 AND kind IN ('move','folder_move')",
         [activity_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
     ).map_err(|error| format!("Could not find this file operation: {error}"))?;
     if status != "completed" { return Err("This operation is not in a completed state and cannot be undone.".to_string()); }
     let source_path = PathBuf::from(source);
     let destination_path = PathBuf::from(destination);
-    if source_path.exists() { return Err(format!("Cannot undo because the original path already exists: {}", source_path.display())); }
+    if fs::symlink_metadata(&source_path).is_ok() { return Err(format!("Cannot undo because the original path already exists: {}", source_path.display())); }
     let destination_metadata = fs::symlink_metadata(&destination_path).map_err(|error| format!("Cannot undo because the moved file is missing: {error}"))?;
+    if kind == "folder_move" {
+        if !destination_metadata.is_dir() || destination_metadata.file_type().is_symlink() {
+            return Err("Cannot undo because the moved folder is no longer a regular folder.".to_string());
+        }
+        if let Some(parent) = source_path.parent() {
+            if !parent.is_dir() { return Err("Cannot undo because the original parent folder is unavailable.".to_string()); }
+        }
+        fs::rename(&destination_path, &source_path).map_err(|error| format!("Could not restore the folder: {error}"))?;
+        connection.execute("UPDATE activity SET status='undone', detail='Restored folder with all contents intact' WHERE id=?1", [activity_id])
+            .map_err(|error| format!("Folder restored, but its history status could not be saved: {error}"))?;
+        return Ok(());
+    }
     if !destination_metadata.is_file() || destination_metadata.file_type().is_symlink() {
         return Err("Cannot undo because the moved path is no longer a regular file.".to_string());
     }
@@ -443,6 +469,8 @@ mod tests {
         assert_eq!(categorize(Path::new("photo.webp")), "Images");
         assert_eq!(categorize(Path::new("archive.7z")), "Archives");
         assert_eq!(categorize(Path::new("table.csv")), "Spreadsheets & slides");
+        assert_eq!(categorize(Path::new("game.exe")), "Programs & games");
+        assert_eq!(categorize(Path::new("content.pak")), "Programs & games");
     }
 
     #[test]
@@ -464,6 +492,7 @@ mod tests {
             source: source.to_string_lossy().into_owned(),
             destination: root.join("Images/photo.jpg").to_string_lossy().into_owned(),
             expected_hash: hash,
+            is_directory: false,
         };
         let database = workspace.join("activity.sqlite");
 
@@ -478,6 +507,41 @@ mod tests {
         undo_move_sync(move_record.id, database.clone()).unwrap();
         assert!(source.exists());
         assert!(!moved_path.exists());
+        let restored = activity_list_sync(database).unwrap().into_iter().find(|item| item.id == move_record.id).unwrap();
+        assert_eq!(restored.status, "undone");
+        assert!(!restored.can_undo);
+
+        fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[test]
+    fn approved_folder_move_keeps_all_contents_intact_and_can_be_undone() {
+        let workspace = temporary_workspace();
+        let root = workspace.join("Downloads");
+        let game = root.join("Example Game");
+        let nested = game.join("data").join("assets.pak");
+        fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        fs::write(&nested, b"game data stays in place").unwrap();
+        let database = workspace.join("activity.sqlite");
+        let operation = ApprovedOperation {
+            root: root.to_string_lossy().into_owned(),
+            source: game.to_string_lossy().into_owned(),
+            destination: root.join("Programs & games/Example Game").to_string_lossy().into_owned(),
+            expected_hash: String::new(),
+            is_directory: true,
+        };
+
+        let result = apply_moves_sync(vec![operation], database.clone()).unwrap();
+        assert_eq!(result.moved, 1);
+        let moved_folder = root.join("Programs & games/Example Game");
+        assert!(!game.exists());
+        assert_eq!(fs::read(moved_folder.join("data/assets.pak")).unwrap(), b"game data stays in place");
+
+        let move_record = activity_list_sync(database.clone()).unwrap().into_iter().find(|item| item.kind == "folder_move").unwrap();
+        assert!(move_record.can_undo);
+        undo_move_sync(move_record.id, database.clone()).unwrap();
+        assert!(game.is_dir());
+        assert_eq!(fs::read(nested).unwrap(), b"game data stays in place");
         let restored = activity_list_sync(database).unwrap().into_iter().find(|item| item.id == move_record.id).unwrap();
         assert_eq!(restored.status, "undone");
         assert!(!restored.can_undo);
