@@ -1,16 +1,56 @@
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, fs::{self, File, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}};
+use std::{collections::HashMap, fs::{self, File, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex}, time::{Duration, Instant}};
 use tauri::Emitter;
 
 #[derive(Serialize, Clone)]
 struct FileItem { path: String, name: String, category: String, bytes: u64, modified: String, hash: String }
 #[derive(Serialize)]
-struct ScanResult { root: String, files: Vec<FileItem>, folders: usize, inaccessible: usize, duplicate_groups: Vec<Vec<String>> }
+struct ScanResult { root: String, files: Vec<FileItem>, folders: usize, directories: Vec<String>, inaccessible: usize, duplicate_groups: Vec<Vec<String>> }
 #[derive(Serialize, Clone)]
-struct ScanProgress { root: String, index: usize, total: usize }
+struct ScanProgress { scan_id: String, root: String, index: usize, total: usize, files: usize, folders: usize, bytes: u64, current_path: String }
+#[derive(Serialize)]
+struct ScanComplete { scan_id: String, scans: Vec<ScanResult> }
+#[derive(Serialize)]
+struct ScanStopped { scan_id: String, root: String }
+#[derive(Serialize)]
+struct ScanFailure { scan_id: String, message: String }
 #[derive(Serialize)]
 struct MoveResult { moved: usize, failures: Vec<String> }
+
+#[derive(Default)]
+struct ScanTasks(Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>);
+
+struct ScanContext {
+    app: tauri::AppHandle,
+    scan_id: String,
+    cancellation: Arc<AtomicBool>,
+    total: usize,
+    files: usize,
+    folders: usize,
+    bytes: u64,
+    root_index: usize,
+    root: String,
+    last_progress: Instant,
+}
+
+impl ScanContext {
+    fn emit_progress(&mut self, path: &Path, force: bool) {
+        if force || self.last_progress.elapsed() >= Duration::from_millis(150) {
+            let _ = self.app.emit("scan-progress", ScanProgress {
+                scan_id: self.scan_id.clone(),
+                root: self.root.clone(),
+                index: self.root_index,
+                total: self.total,
+                files: self.files,
+                folders: self.folders,
+                bytes: self.bytes,
+                current_path: path.to_string_lossy().into_owned(),
+            });
+            self.last_progress = Instant::now();
+        }
+    }
+}
 
 fn copy_verified_and_remove(source: &Path, destination: &Path, expected_hash: &str) -> Result<(), String> {
     let mut input = File::open(source).map_err(|e| format!("Could not open source: {e}"))?;
@@ -64,47 +104,95 @@ fn categorize(path: &Path) -> &'static str {
     }
 }
 
-fn visit(dir: &Path, files: &mut Vec<FileItem>, folders: &mut usize, inaccessible: &mut usize) {
-    let entries = match fs::read_dir(dir) { Ok(v) => v, Err(_) => { *inaccessible += 1; return; } };
+fn visit(dir: &Path, files: &mut Vec<FileItem>, directories: &mut Vec<String>, inaccessible: &mut usize, context: &mut ScanContext) -> bool {
+    if context.cancellation.load(Ordering::Relaxed) { return true; }
+    context.emit_progress(dir, false);
+    let entries = match fs::read_dir(dir) { Ok(v) => v, Err(_) => { *inaccessible += 1; return false; } };
     for entry in entries {
+        if context.cancellation.load(Ordering::Relaxed) { return true; }
         let entry = match entry { Ok(v) => v, Err(_) => { *inaccessible += 1; continue; } };
         let path = entry.path();
         let ty = match entry.file_type() { Ok(v) => v, Err(_) => { *inaccessible += 1; continue; } };
         if ty.is_symlink() { continue; }
-        if ty.is_dir() { *folders += 1; visit(&path, files, folders, inaccessible); continue; }
+        if ty.is_dir() {
+            context.folders += 1;
+            directories.push(path.to_string_lossy().into_owned());
+            if visit(&path, files, directories, inaccessible, context) { return true; }
+            continue;
+        }
         if !ty.is_file() { continue; }
         let meta = match entry.metadata() { Ok(v) => v, Err(_) => { *inaccessible += 1; continue; } };
         let mut digest = Sha256::new();
         let mut hash_file = match File::open(&path) { Ok(v) => v, Err(_) => { *inaccessible += 1; continue; } };
         let mut buffer = [0u8; 64 * 1024];
         let mut hash_failed = false;
-        loop { match hash_file.read(&mut buffer) { Ok(0) => break, Ok(n) => digest.update(&buffer[..n]), Err(_) => { hash_failed = true; break; } } }
+        loop {
+            if context.cancellation.load(Ordering::Relaxed) { return true; }
+            match hash_file.read(&mut buffer) { Ok(0) => break, Ok(n) => digest.update(&buffer[..n]), Err(_) => { hash_failed = true; break; } }
+        }
         if hash_failed { *inaccessible += 1; continue; }
         let name = path.file_name().and_then(|v| v.to_str()).unwrap_or("(unnamed)").to_string();
         let modified = meta.modified().ok().and_then(|v| v.duration_since(std::time::UNIX_EPOCH).ok()).map(|v| v.as_secs().to_string()).unwrap_or_default();
         files.push(FileItem { path: path.to_string_lossy().into_owned(), name, category: categorize(&path).to_string(), bytes: meta.len(), modified, hash: format!("{:x}", digest.finalize()) });
+        context.files += 1;
+        context.bytes += meta.len();
+        context.emit_progress(&path, false);
     }
+    false
 }
 
 #[tauri::command]
-async fn scan_folders(app: tauri::AppHandle, paths: Vec<String>) -> Result<Vec<ScanResult>, String> {
-    tauri::async_runtime::spawn_blocking(move || scan_folders_sync(paths, app)).await.map_err(|e| e.to_string())?
+fn start_scan(app: tauri::AppHandle, tasks: tauri::State<'_, ScanTasks>, scan_id: String, paths: Vec<String>) -> Result<(), String> {
+    let cancellation = Arc::new(AtomicBool::new(false));
+    tasks.0.lock().map_err(|_| "Scan task registry is unavailable".to_string())?.insert(scan_id.clone(), cancellation.clone());
+    let task_map = tasks.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let context = ScanContext {
+            app: app.clone(), scan_id: scan_id.clone(), cancellation: cancellation.clone(),
+            total: paths.len(), files: 0, folders: 0, bytes: 0, root_index: 0,
+            root: String::new(), last_progress: Instant::now(),
+        };
+        match scan_folders_sync(paths, context) {
+            Ok(scans) => { let _ = app.emit("scan-complete", ScanComplete { scan_id: scan_id.clone(), scans }); }
+            Err(message) if cancellation.load(Ordering::Relaxed) => {
+                let _ = app.emit("scan-cancelled", ScanStopped { scan_id: scan_id.clone(), root: message });
+            }
+            Err(message) => { let _ = app.emit("scan-failed", ScanFailure { scan_id: scan_id.clone(), message }); }
+        }
+        if let Ok(mut map) = task_map.lock() { map.remove(&scan_id); }
+    });
+    Ok(())
 }
 
-fn scan_folders_sync(paths: Vec<String>, app: tauri::AppHandle) -> Result<Vec<ScanResult>, String> {
+#[tauri::command]
+fn cancel_scan(tasks: tauri::State<'_, ScanTasks>, scan_id: String) -> Result<bool, String> {
+    let tasks = tasks.0.lock().map_err(|_| "Scan task registry is unavailable".to_string())?;
+    if let Some(cancellation) = tasks.get(&scan_id) {
+        cancellation.store(true, Ordering::Relaxed);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+fn scan_folders_sync(paths: Vec<String>, mut context: ScanContext) -> Result<Vec<ScanResult>, String> {
     let mut output = Vec::new();
-    let total = paths.len();
     for (index, raw) in paths.into_iter().enumerate() {
-        let _ = app.emit("scan-progress", ScanProgress { root: raw.clone(), index: index + 1, total });
+        if context.cancellation.load(Ordering::Relaxed) { return Err(raw); }
+        context.root = raw.clone();
+        context.root_index = index + 1;
+        context.emit_progress(Path::new(&raw), true);
         let root = PathBuf::from(&raw);
         let meta = fs::symlink_metadata(&root).map_err(|e| format!("{raw}: {e}"))?;
         if !meta.is_dir() || meta.file_type().is_symlink() { return Err(format!("Not a regular folder: {raw}")); }
-        let mut files = Vec::new(); let mut folders = 0; let mut inaccessible = 0;
-        visit(&root, &mut files, &mut folders, &mut inaccessible);
+        let mut files = Vec::new(); let mut directories = Vec::new(); let mut inaccessible = 0;
+        if visit(&root, &mut files, &mut directories, &mut inaccessible, &mut context) {
+            return Err(raw);
+        }
         let mut by_hash: HashMap<String, Vec<String>> = HashMap::new();
         for item in &files { by_hash.entry(item.hash.clone()).or_default().push(item.path.clone()); }
         let duplicate_groups = by_hash.into_values().filter(|v| v.len() > 1).collect();
-        output.push(ScanResult { root: raw, files, folders, inaccessible, duplicate_groups });
+        output.push(ScanResult { root: raw, folders: directories.len(), files, directories, inaccessible, duplicate_groups });
     }
     Ok(output)
 }
@@ -124,9 +212,10 @@ fn apply_moves_sync(root: String, operations: Vec<(String, String, String)>) -> 
         let allowed = ["Documents", "Images", "Videos", "Audio", "Archives", "Installers", "Code", "Fonts", "Spreadsheets & slides", "Other"];
         let valid_shape = relative.map(|path| {
             let parts: Vec<_> = path.components().collect();
-            parts.len() == 2
-                && parts[0].as_os_str().to_str().map(|name| allowed.contains(&name)).unwrap_or(false)
-                && src.file_name() == dst.file_name()
+            parts.len() >= 2
+                && parts.iter().all(|part| matches!(part, std::path::Component::Normal(_)))
+                && parts.last().map(|name| name.as_os_str()) == src.file_name()
+                && parts[parts.len() - 2].as_os_str().to_str().map(|category| allowed.contains(&category)).unwrap_or(false)
         }).unwrap_or(false);
         let valid_dst = if valid_shape {
             let parent = dst.parent().unwrap();
@@ -136,16 +225,16 @@ fn apply_moves_sync(root: String, operations: Vec<(String, String, String)>) -> 
                 fs::canonicalize(parent).ok()
                     .and_then(|canonical_parent| canonical_parent.strip_prefix(&root_path).ok().map(Path::to_path_buf))
                     .map(|relative_parent| {
-                        let mut parts = relative_parent.components();
-                        parts.next().and_then(|part| part.as_os_str().to_str())
-                            .map(|category| allowed.contains(&category) && parts.next().is_none())
-                            .unwrap_or(false)
+                        relative_parent.components().last()
+                            .and_then(|part| part.as_os_str().to_str())
+                            .map(|category| allowed.contains(&category))
                     })
                     .unwrap_or(false)
             }
         } else { false };
         if !valid_src || !valid_dst { result.failures.push(format!("Path is outside the selected folder: {source}")); continue; }
         if fs::symlink_metadata(&src).map(|m| !m.is_file() || m.file_type().is_symlink()).unwrap_or(true) { result.failures.push(format!("Source changed or is not a regular file: {source}")); continue; }
+        if src == dst { result.failures.push(format!("File is already in its category folder: {source}")); continue; }
         if dst.exists() { result.failures.push(format!("Destination already exists: {}", dst.display())); continue; }
         let mut file = match File::open(&src) { Ok(v) => v, Err(e) => { result.failures.push(format!("Could not recheck {source}: {e}")); continue; } };
         let mut digest = Sha256::new(); let mut buffer = [0u8; 64 * 1024]; let mut failed = false;
@@ -192,5 +281,10 @@ mod tests {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default().plugin(tauri_plugin_dialog::init()).invoke_handler(tauri::generate_handler![scan_folders, apply_moves]).run(tauri::generate_context!()).expect("error while running DropZone");
+    tauri::Builder::default()
+        .manage(ScanTasks::default())
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![start_scan, cancel_scan, apply_moves])
+        .run(tauri::generate_context!())
+        .expect("error while running DropZone");
 }

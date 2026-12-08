@@ -1,14 +1,14 @@
 # DropZone
 
-DropZone is an open-source desktop organizer for folders you choose. It scans files locally, groups them by extension, identifies byte-identical files with streaming SHA-256, and proposes category folders for review.
+DropZone is an open-source desktop organizer for folders you choose. It scans files locally, including files inside nested and extracted folders, groups them by extension, identifies byte-identical files with streaming SHA-256, and proposes category folders for review.
 
 ## Safety
 
 - Scanning reads files only. Symbolic links are skipped.
-- A move is available only after you select rows and confirm the batch.
+- A move is available only after you select rows and approve the batch in the app.
 - The backend revalidates the selected root and source immediately before moving.
-- Existing destinations are never overwritten. Failed operations are reported individually.
-- Cross-volume moves are not attempted: a failed same-volume hard-link move leaves the source in place.
+- Files inside nested folders are organized within their existing parent folder, so extracted directory structures stay together.
+- Existing destinations are never overwritten. When a hard link is unavailable, DropZone copies and verifies the file before removing the original. Failed operations are reported individually.
 - Duplicate detection is informational; DropZone never deletes duplicates.
 
 This is an early release foundation. Persistent activity history, undo, cancellation, and advanced rename or destination editing are not implemented yet. Do not rely on DropZone as a backup.
