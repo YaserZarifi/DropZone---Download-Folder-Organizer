@@ -1,59 +1,228 @@
 # DropZone
 
-DropZone is an open-source desktop organizer for folders you choose. It scans files locally, including files inside nested and extracted folders, groups files and child folders into a fixed set of categories, identifies byte-identical files with streaming SHA-256, and proposes destinations for review.
+<div align="center">
 
-## Safety
+  <h3>Organize your files. Keep control of every move.</h3>
 
-- Scanning reads files only. Symbolic links are skipped.
-- A move is available only after you select rows and approve the batch in the app.
-- The backend revalidates the selected root and source immediately before moving.
-- Suggested categories can be changed per file before approval.
-- Direct child folders are classified from their contents and moved as intact units into a category folder. Files inside games, extracted projects, and other folders are never moved individually.
-- Loose files directly inside the selected folder can be organized individually into category folders.
-- Existing destinations are never overwritten. When a hard link is unavailable, DropZone copies and verifies the file before removing the original. Failed operations are reported individually.
-- Scan progress and cancellation are available while a scan runs.
-- Activity is stored locally in SQLite. A completed file move can be undone only when the moved file still matches its recorded hash; a moved folder is restored as an intact unit. Undo never overwrites an occupied original path.
-- Duplicate detection is informational; DropZone never deletes duplicates.
+  **A smart, privacy-first desktop file organizer that brings order to your folders — without taking control away from you.**
 
-DropZone does not replace a backup. Review each destination and keep your usual backups before large organizing runs.
+  <br/>
 
-## Run locally
+  <a href="https://github.com/YaserZarifi/DropZone---Download-Folder-Organizer/releases">
+    <img src="https://img.shields.io/github/v/release/YaserZarifi/DropZone---Download-Folder-Organizer?style=flat-square&color=2563EB&label=Latest%20Release" />
+  </a>
+  <img src="https://img.shields.io/github/downloads/YaserZarifi/DropZone---Download-Folder-Organizer/total?style=flat-square&color=16A34A&label=Downloads" />
+  <img src="https://img.shields.io/github/stars/YaserZarifi/DropZone---Download-Folder-Organizer?style=flat-square&color=EAB308&label=Stars" />
+  <img src="https://img.shields.io/github/forks/YaserZarifi/DropZone---Download-Folder-Organizer?style=flat-square&color=64748B&label=Forks" />
+  <img src="https://img.shields.io/github/watchers/YaserZarifi/DropZone---Download-Folder-Organizer?style=flat-square&color=8B5CF6&label=Watchers" />
+  <img src="https://img.shields.io/github/issues/YaserZarifi/DropZone---Download-Folder-Organizer?style=flat-square&color=EF4444&label=Issues" />
+  <img src="https://img.shields.io/github/license/YaserZarifi/DropZone---Download-Folder-Organizer?style=flat-square&color=16A34A" />
 
-Install Node.js 20+, Rust stable, and the platform prerequisites listed in the [Tauri prerequisites guide](https://v2.tauri.app/start/prerequisites/).
+  <br/><br/>
 
-```sh
+  **[Website](https://yaserzarifi.github.io/Dropzone/) · [Releases](https://github.com/YaserZarifi/DropZone---Download-Folder-Organizer/releases) · [Report an Issue](https://github.com/YaserZarifi/DropZone---Download-Folder-Organizer/issues)**
+
+</div>
+
+---
+
+## Overview
+
+**DropZone** is an open-source desktop application designed to make file organization effortless, transparent, and safe.
+
+Select a folder, let DropZone analyze its contents, and receive intelligent organization suggestions based on file types and folder contents. Review the proposed changes, adjust categories, and approve exactly what you want to move.
+
+Unlike traditional file organizers, DropZone puts you in control. Nothing gets moved automatically, existing files are protected from accidental overwrites, and completed operations are recorded locally for potential recovery.
+
+## Features
+
+| Feature | Description |
+|---|---|
+| **Smart Categorization** | Automatically classifies files and child folders into predefined categories. |
+| **Recursive Scanning** | Analyzes nested directories, including extracted archives and other folders. |
+| **Duplicate Detection** | Identifies byte-identical files using streaming SHA-256 hashing. |
+| **Review Before Moving** | Inspect destinations, change categories, and select exactly what to organize. |
+| **Folder Integrity** | Classifies direct child folders by their contents and moves them as intact units. |
+| **Safe File Operations** | Prevents overwrites and verifies copied files before removing originals. |
+| **Undo Support** | Tracks completed operations and allows eligible moves to be restored. |
+| **Activity History** | Maintains a local SQLite history of organization operations. |
+| **Scan Progress & Cancellation** | Monitor scanning progress and cancel an ongoing scan. |
+| **Privacy First** | Scanning and organization happen locally on your machine. |
+
+## How It Works
+
+1. **Select a Folder** — Choose the directory you want to organize.
+2. **Analyze Contents** — DropZone scans files and nested folders, identifies categories, and detects duplicates.
+3. **Review Suggestions** — Examine proposed destinations and adjust categories.
+4. **Approve Changes** — Select the items you want to organize and explicitly approve the batch.
+5. **Track & Recover** — Review activity history and undo eligible operations.
+
+## Safety & Data Integrity
+
+File organization should never come at the cost of losing control over your data.
+
+- **Read-only scanning:** Scanning does not modify files. Symbolic links are skipped.
+- **Explicit approval:** No file or folder is moved without user selection and batch approval.
+- **Backend validation:** The backend revalidates the selected root and source immediately before moving.
+- **Editable suggestions:** Categories and proposed destinations can be reviewed and adjusted.
+- **Intact folder handling:** Direct child folders are classified based on their contents and moved as complete units.
+- **Safe destinations:** Existing destinations are never overwritten.
+- **Verified transfers:** When hard links are unavailable, files are copied and verified before their originals are removed.
+- **Operation recovery:** Activity is recorded locally. File moves can be undone only when the moved file still matches its recorded hash. Moved folders are restored as intact units.
+- **Protected restoration:** Undo never overwrites an occupied original path.
+- **Non-destructive duplicate detection:** Duplicate identification is informational. DropZone never automatically deletes duplicates.
+
+> **Important:** DropZone does not replace a backup strategy. Always maintain backups and review destinations before large organization operations.
+
+## Technology Stack
+
+| Technology | Purpose |
+|---|---|
+| React | Desktop user interface |
+| TypeScript | Type-safe frontend development |
+| Rust | Native backend and file operations |
+| Tauri 2 | Cross-platform desktop framework |
+| SQLite | Local activity history |
+| Vite | Frontend development and build tooling |
+
+## Getting Started
+
+### Prerequisites
+
+- Node.js 20+
+- Rust Stable
+- Platform-specific dependencies required by Tauri 2.
+
+See the [Tauri Prerequisites Guide](https://v2.tauri.app/start/prerequisites/).
+
+### Installation
+
+```bash
+git clone https://github.com/YaserZarifi/DropZone---Download-Folder-Organizer.git
+
+cd DropZone---Download-Folder-Organizer
+
 npm ci
+```
+
+### Development
+
+```bash
 npm run tauri -- dev
 ```
 
-Build the desktop bundle with `npm run tauri -- build`. Run the frontend alone with `npm run dev` and `npm run build`.
+### Production Build
+
+```bash
+npm run tauri -- build
+```
+
+### Frontend Only
+
+```bash
+npm run dev
+npm run build
+```
 
 ## Releases
 
-Pushing a `v*.*.*` tag builds Windows and Linux bundles with GitHub Actions and attaches them to a GitHub Release. A macOS build job is prepared but disabled; enable the repository variable `ENABLE_MACOS_RELEASE=true` when macOS build and release requirements are ready. Unsigned macOS builds may be blocked by Gatekeeper.
+GitHub Actions automates desktop builds and releases.
 
-## Website and search indexing
+Pushing a version tag matching `v*.*.*` triggers the release workflow, which builds Windows and Linux bundles and attaches them to a GitHub Release.
 
-The separate [DropZone website repository](https://github.com/YaserZarifi/Dropzone) deploys this static landing page through GitHub Pages. To connect Google Search Console:
+| Platform | Status |
+|---|---|
+| Windows | Automated builds |
+| Linux | Automated builds |
+| macOS | Prepared, currently disabled |
 
-1. Add `https://yaserzarifi.github.io/Dropzone/` as a URL-prefix property.
-2. Choose the HTML tag verification method, then add the provided `google-site-verification` meta tag to the website's `index.html` `<head>`.
-3. Commit and push the change, wait for the Pages deployment, and click Verify in Search Console.
-4. Submit `https://yaserzarifi.github.io/Dropzone/sitemap.xml` in the Sitemaps section.
+To enable the macOS release job when its requirements are ready, set the repository variable:
 
-No verification token is included until Google supplies one.
+```text
+ENABLE_MACOS_RELEASE=true
+```
 
-## Project layout
+Unsigned macOS builds may be blocked by Gatekeeper.
 
-- `src/`: React and TypeScript desktop interface
-- `src-tauri/src/`: Rust scanning, categorization, hashing, approved file and folder moves, and SQLite activity history
-- `src-tauri/`: Tauri application configuration
-- `.github/workflows/`: build checks and tagged platform releases
+**[Browse All Releases →](https://github.com/YaserZarifi/DropZone---Download-Folder-Organizer/releases)**
+
+## GitHub Statistics
+
+<div align="center">
+
+  ### Repository Overview
+
+  <a href="https://github.com/YaserZarifi/DropZone---Download-Folder-Organizer">
+    <img src="https://github-readme-stats.vercel.app/api?username=YaserZarifi&show_icons=true&hide_border=true&theme=transparent&rank_icon=github" width="49%" />
+  </a>
+  <a href="https://github.com/YaserZarifi/DropZone---Download-Folder-Organizer">
+    <img src="https://github-readme-stats.vercel.app/api/top-langs/?username=YaserZarifi&layout=compact&hide_border=true&theme=transparent" width="49%" />
+  </a>
+
+  ### Star History
+
+  <a href="https://star-history.com/#YaserZarifi/DropZone---Download-Folder-Organizer&Date">
+    <img src="https://api.star-history.com/svg?repos=YaserZarifi/DropZone---Download-Folder-Organizer&type=Date" width="100%" alt="DropZone GitHub Star History Chart" />
+  </a>
+
+</div>
+
+## Project Structure
+
+```text
+DropZone/
+│
+├── .github/
+│   └── workflows/        # CI and release workflows
+│
+├── src/                  # React + TypeScript frontend
+│
+├── src-tauri/
+│   ├── src/              # Rust backend
+│   └──                 # Tauri configuration
+│
+├── CONTRIBUTING.md
+├── LICENSE
+└── package.json
+```
+
+## Website
+
+DropZone has a dedicated landing page deployed through GitHub Pages.
+
+**[Visit the DropZone Website →](https://yaserzarifi.github.io/Dropzone/)**
+
+Website repository: [YaserZarifi/Dropzone](https://github.com/YaserZarifi/Dropzone)
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Please include the behavior tested and the operating system used in bug reports.
+Contributions, suggestions, and bug reports are welcome!
+
+1. Check existing [Issues](https://github.com/YaserZarifi/DropZone---Download-Folder-Organizer/issues).
+2. Open an issue describing the problem or proposed improvement.
+3. Review the [Contributing Guidelines](CONTRIBUTING.md).
+4. Include your operating system and reproduction steps when reporting bugs.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+DropZone is released under the **MIT License**.
+
+See [LICENSE](LICENSE) for details.
+
+---
+
+<div align="center">
+
+  **DropZone**
+
+  *Less clutter. More control.*
+
+  Built with care using React, Rust, and Tauri.
+
+  <br/>
+
+  [GitHub Repository](https://github.com/YaserZarifi/DropZone---Download-Folder-Organizer)
+  ·
+  [Official Website](https://yaserzarifi.github.io/Dropzone/)
+
+</div>
