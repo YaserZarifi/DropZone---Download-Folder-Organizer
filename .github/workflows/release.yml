@@ -1,0 +1,56 @@
+name: Desktop release
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+          - os: ubuntu-22.04
+            name: linux
+          - os: macos-latest
+            name: macos
+            optional: true
+    if: ${{ matrix.optional != true || vars.ENABLE_MACOS_RELEASE == 'true' }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev librsvg2-dev patchelf
+      - run: npm ci
+      - run: npm run tauri -- build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dropzone-${{ matrix.name }}
+          path: |
+            src-tauri/target/release/bundle/**
+            !src-tauri/target/release/bundle/**/data.tar.*
+          if-no-files-found: error
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          mapfile -d '' files < <(find release-assets -type f \( -iname '*.exe' -o -iname '*.msi' -o -iname '*.deb' -o -iname '*.rpm' -o -iname '*.appimage' -o -iname '*.dmg' -o -iname '*.zip' \) -print0)
+          if ((${#files[@]} == 0)); then echo "No installer files were produced" >&2; exit 1; fi
+          gh release create "${GITHUB_REF_NAME}" "${files[@]}" --repo "${GITHUB_REPOSITORY}" --generate-notes
