@@ -64,6 +64,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          mapfile -d '' files < <(find release-assets -type f \( -iname '*.exe' -o -iname '*.msi' -o -iname '*.deb' -o -iname '*.rpm' -o -iname '*.appimage' -o -iname '*.dmg' -o -iname '*.zip' \) -print0)
+          mapfile -d '' files < <(find release-assets -type f \( -iname '*.exe' -o -iname '*.msi' -o -iname '*.deb' -o -iname '*.rpm' -o -iname 'DropZone_*.AppImage' -o -iname '*.dmg' -o -iname '*.zip' \) -print0)
           if ((${#files[@]} == 0)); then echo "No installer files were produced" >&2; exit 1; fi
           gh release create "${GITHUB_REF_NAME}" "${files[@]}" --repo "${GITHUB_REPOSITORY}" --generate-notes
