@@ -26,7 +26,7 @@ Build the desktop bundle with `npm run tauri -- build`. Run the frontend alone w
 
 ## Releases
 
-Pushing a `v*.*.*` tag builds Windows and Linux bundles with GitHub Actions and attaches them to a GitHub Release. macOS is prepared as an optional runner; enable the repository variable `ENABLE_MACOS_RELEASE=true` when macOS signing and release requirements are ready. Unsigned macOS builds may be blocked by Gatekeeper.
+Pushing a `v*.*.*` tag builds Windows and Linux bundles with GitHub Actions and attaches them to a GitHub Release. A macOS build job is prepared but disabled; enable the repository variable `ENABLE_MACOS_RELEASE=true` when macOS build and release requirements are ready. Unsigned macOS builds may be blocked by Gatekeeper.
 
 ## Website and search indexing
 
